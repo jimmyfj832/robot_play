@@ -10,11 +10,15 @@
   const WIDTH = canvas.width;
   const HEIGHT = canvas.height;
   const GROUND = 222;
-  const ROUND_TIME = 60;
+  const ROUND_TIME = 120;
   const FIXED_STEP = 1 / 60;
+  const SHOCK_COOLDOWN = 150;   // 冲击波冷却（2.5 秒）
+  const SHOCK_WINDUP = 14;      // 蓄力帧数
+  const SHOCK_DAMAGE = 18;
+  const SHOCK_SPEED = 3.4;
   const CONTROL_KEYS = new Set([
-    "KeyA", "KeyD", "KeyW", "KeyS", "KeyF",
-    "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", "NumpadEnter",
+    "KeyA", "KeyD", "KeyW", "KeyS", "KeyF", "KeyG",
+    "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", "NumpadEnter", "ShiftRight",
     "Space", "KeyP", "KeyR"
   ]);
 
@@ -23,6 +27,7 @@
   const keys = new Set();
   const pressed = new Set();
   const particles = [];
+  const projectiles = [];
   let players = [];
   let gameState = "title";
   let resultText = "";
@@ -62,13 +67,16 @@
       light: azure ? "#62f5e8" : "#ffc069",
       dark: azure ? "#176076" : "#8d3840",
       controls: azure
-        ? { left: ["KeyA"], right: ["KeyD"], jump: ["KeyW"], guard: ["KeyS"], attack: ["KeyF"] }
-        : { left: ["ArrowLeft"], right: ["ArrowRight"], jump: ["ArrowUp"], guard: ["ArrowDown"], attack: ["Enter", "NumpadEnter"] },
+        ? { left: ["KeyA"], right: ["KeyD"], jump: ["KeyW"], guard: ["KeyS"], attack: ["KeyF"], special: ["KeyG"] }
+        : { left: ["ArrowLeft"], right: ["ArrowRight"], jump: ["ArrowUp"], guard: ["ArrowDown"], attack: ["Enter", "NumpadEnter"], special: ["ShiftRight"] },
       onGround: true,
       guarding: false,
       attackTimer: 0,
       attackCooldown: 0,
       attackConnected: false,
+      shockCooldown: 0,
+      shockTimer: 0,
+      shockFired: false,
       stunTimer: 0,
       flashTimer: 0,
       walkTime: 0
@@ -102,6 +110,7 @@
   function startGame() {
     resetPlayers();
     particles.length = 0;
+    projectiles.length = 0;
     timeLeft = ROUND_TIME;
     resultText = "";
     shake = 0;
@@ -152,19 +161,33 @@
     player.attackCooldown = Math.max(0, player.attackCooldown - 1);
     player.flashTimer = Math.max(0, player.flashTimer - 1);
     player.stunTimer = Math.max(0, player.stunTimer - 1);
+    player.shockCooldown = Math.max(0, player.shockCooldown - 1);
     const c = player.controls;
 
     player.guarding = down(c.guard) && player.onGround && player.attackTimer <= 0 && player.stunTimer <= 0;
 
     if (player.stunTimer <= 0) {
-      if (justPressed(c.attack) && player.attackCooldown <= 0 && !player.guarding) {
+      if (justPressed(c.attack) && player.attackCooldown <= 0 && !player.guarding && player.shockTimer <= 0) {
         player.attackTimer = 22;
         player.attackCooldown = 31;
         player.attackConnected = false;
         player.vx = player.facing * 0.8;
       }
+      if (justPressed(c.special) && player.shockCooldown <= 0 && player.attackTimer <= 0 && !player.guarding && player.shockTimer <= 0) {
+        player.shockTimer = SHOCK_WINDUP;
+        player.shockFired = false;
+        player.shockCooldown = SHOCK_COOLDOWN;
+        player.vx = player.facing * 0.4;
+      }
 
-      if (player.attackTimer > 0) {
+      if (player.shockTimer > 0) {
+        player.shockTimer -= 1;
+        if (!player.shockFired && player.shockTimer <= 7) {
+          spawnShockwave(player);
+          player.shockFired = true;
+        }
+        player.vx *= 0.85;
+      } else if (player.attackTimer > 0) {
         player.attackTimer -= 1;
         player.vx *= 0.88;
       } else if (player.guarding) {
@@ -249,6 +272,103 @@
     }
   }
 
+  function spawnShockwave(player) {
+    const cx = player.x + player.w / 2 + player.facing * 20;
+    const cy = player.y + 14;
+    projectiles.push({
+      x: cx,
+      y: cy,
+      vx: player.facing * SHOCK_SPEED,
+      owner: player.id,
+      facing: player.facing,
+      life: 95,
+      w: 22,
+      h: 14,
+      color: player.color,
+      light: player.light,
+      hit: false
+    });
+    // 炮口爆发粒子。
+    for (let i = 0; i < 12; i += 1) {
+      particles.push({
+        x: cx, y: cy,
+        vx: player.facing * (0.6 + Math.random() * 1.4) + (Math.random() - 0.5) * 0.9,
+        vy: (Math.random() - 0.5) * 1.8,
+        life: 14 + Math.random() * 9,
+        maxLife: 24,
+        size: i % 3 === 0 ? 3 : 2,
+        color: i % 2 ? player.light : "#f4ffff"
+      });
+    }
+    shake = Math.max(shake, 3);
+  }
+
+  function spawnShockExplosion(x, y, color) {
+    for (let i = 0; i < 20; i += 1) {
+      const angle = (Math.PI * 2 * i) / 20;
+      const speed = 0.7 + (i % 5) * 0.32;
+      particles.push({
+        x, y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        life: 16 + (i % 4) * 4,
+        maxLife: 32,
+        size: i % 3 === 0 ? 3 : 2,
+        color: i % 3 === 0 ? "#f4ffff" : color
+      });
+    }
+    shake = Math.max(shake, 4);
+  }
+
+  function updateProjectiles() {
+    for (let i = projectiles.length - 1; i >= 0; i -= 1) {
+      const pr = projectiles[i];
+      pr.x += pr.vx;
+      pr.life -= 1;
+
+      // 飞行拖尾。
+      if (pr.life % 2 === 0) {
+        particles.push({
+          x: pr.x - pr.facing * 6,
+          y: pr.y + (Math.random() - 0.5) * 9,
+          vx: -pr.facing * 0.35,
+          vy: (Math.random() - 0.5) * 0.4,
+          life: 11, maxLife: 14, size: 2,
+          color: Math.random() > 0.5 ? pr.light : pr.color
+        });
+      }
+
+      // 命中对手。
+      const target = players[pr.owner === 0 ? 1 : 0];
+      const hitX = pr.x + pr.w / 2 > target.x && pr.x - pr.w / 2 < target.x + target.w;
+      const hitY = pr.y + pr.h / 2 > target.y && pr.y - pr.h / 2 < target.y + target.h;
+      if (hitX && hitY && !pr.hit && target.hp > 0) {
+        pr.hit = true;
+        const blocked = target.guarding && isFacingTarget(target, players[pr.owner]);
+        const damage = blocked ? 5 : SHOCK_DAMAGE;
+        target.hp = Math.max(0, target.hp - damage);
+        target.vx = pr.facing * (blocked ? 1.5 : 3.6);
+        target.vy = blocked ? -0.8 : -2.8;
+        target.stunTimer = blocked ? 7 : 16;
+        target.flashTimer = blocked ? 5 : 11;
+        shake = blocked ? 3 : 7;
+        spawnImpact(target.x + target.w / 2, target.y + 15, blocked ? "#6dfaff" : pr.light, blocked);
+        spawnShockExplosion(pr.x, pr.y, pr.light);
+        projectiles.splice(i, 1);
+        if (target.hp <= 0) {
+          target.guarding = false;
+          finishGame(`${players[pr.owner].name} WINS`);
+        }
+        continue;
+      }
+
+      if (pr.life <= 0 || pr.x < -40 || pr.x > WIDTH + 40) {
+        spawnShockExplosion(pr.x, pr.y, pr.light);
+        projectiles.splice(i, 1);
+      }
+    }
+  }
+
   function updateParticles() {
     for (let i = particles.length - 1; i >= 0; i -= 1) {
       const p = particles[i];
@@ -268,6 +388,7 @@
     resolveBodyCollision();
     checkAttack(players[0], players[1]);
     checkAttack(players[1], players[0]);
+    updateProjectiles();
     updateParticles();
     shake = Math.max(0, shake - 0.5);
 
@@ -417,12 +538,29 @@
         rect(29 + extension, -29, 3, 6, p.light);
         rect(24, -36, 3, 3, p.light);
         rect(29, -19, 2, 2, "#fff4c4");
+        // 斩击弧光。
+        ctx.globalAlpha = 0.32;
+        rect(20, -35, 20, 3, p.light);
+        rect(26, -32, 15, 2, "#fff4c4");
+        rect(18, -22, 22, 2, p.light);
+        ctx.globalAlpha = 1;
       }
     } else {
       rect(7, -27, 6, 12, "#050914");
       rect(8, -25, 4, 8, body);
       rect(8, -18, 5, 4, "#050914");
       rect(9, -17, 3, 2, light);
+    }
+
+    // 冲击波蓄力辉光（手部能量积聚）。
+    if (p.shockTimer > 0) {
+      const charge = 1 - p.shockTimer / SHOCK_WINDUP;
+      const r = 2 + Math.round(charge * 6);
+      ctx.globalAlpha = 0.32 + charge * 0.5;
+      rect(18 - r, -27 - r, r * 2, r * 2, p.light);
+      ctx.globalAlpha = 0.9;
+      rect(17, -28, 4, 4, "#f4ffff");
+      ctx.globalAlpha = 1;
     }
 
     ctx.restore();
@@ -432,6 +570,29 @@
     for (const p of particles) {
       ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
       rect(p.x, p.y, p.size, p.size, p.color);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawProjectiles() {
+    for (const pr of projectiles) {
+      const pulse = 0.6 + 0.4 * Math.sin(worldTime * 20);
+      const halfW = pr.w / 2;
+      const halfH = pr.h / 2;
+      ctx.save();
+      ctx.translate(Math.round(pr.x), Math.round(pr.y));
+      // 外发光。
+      ctx.globalAlpha = 0.25 + 0.2 * pulse;
+      rect(-halfW - 5, -halfH - 5, pr.w + 10, pr.h + 10, pr.light);
+      ctx.globalAlpha = 1;
+      // 主体能量核。
+      rect(-halfW, -halfH, pr.w, pr.h, pr.color);
+      rect(-halfW + 2, -halfH + 2, pr.w - 4, pr.h - 4, pr.light);
+      rect(-halfW + 3, -halfH + 3, pr.w - 6, 2, "#f4ffff");
+      // 前缘高亮。
+      const edgeX = pr.facing * halfW - (pr.facing > 0 ? 0 : 3);
+      rect(edgeX, -halfH + 1, 3, pr.h - 2, "#f4ffff");
+      ctx.restore();
     }
     ctx.globalAlpha = 1;
   }
@@ -449,6 +610,18 @@
       rect(x + 2, 19, hpWidth, 2, player.light);
     }
     for (let tick = 1; tick < 10; tick += 1) rect(x + tick * 16, 19, 1, 9, "#08101a55");
+    // 冲击波冷却条：就绪时闪烁提示。
+    const spReady = player.shockCooldown <= 0;
+    const spRatio = 1 - player.shockCooldown / SHOCK_COOLDOWN;
+    const spWidth = Math.max(0, Math.round((width - 4) * spRatio));
+    const spColor = spReady && Math.floor(worldTime * 6) % 2 === 0 ? "#fff4c4" : player.light;
+    rect(x, 32, width, 4, "#050914");
+    rect(x + 2, 33, width - 4, 2, "#1a2536");
+    if (alignRight) {
+      rect(x + width - 2 - spWidth, 33, spWidth, 2, spColor);
+    } else {
+      rect(x + 2, 33, spWidth, 2, spColor);
+    }
     ctx.fillStyle = player.light;
     ctx.font = "bold 8px monospace";
     ctx.textAlign = alignRight ? "right" : "left";
@@ -506,6 +679,7 @@
     drawMech(players[0]);
     drawMech(players[1]);
     drawParticles();
+    drawProjectiles();
     ctx.restore();
     drawHUD();
 
