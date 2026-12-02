@@ -1,0 +1,568 @@
+(() => {
+  "use strict";
+
+  const canvas = document.querySelector("#game");
+  const ctx = canvas.getContext("2d");
+  const startButton = document.querySelector("#startButton");
+  const pauseButton = document.querySelector("#pauseButton");
+  const statusText = document.querySelector("#statusText");
+
+  const WIDTH = canvas.width;
+  const HEIGHT = canvas.height;
+  const GROUND = 222;
+  const ROUND_TIME = 60;
+  const FIXED_STEP = 1 / 60;
+  const CONTROL_KEYS = new Set([
+    "KeyA", "KeyD", "KeyW", "KeyS", "KeyF",
+    "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", "NumpadEnter",
+    "Space", "KeyP", "KeyR"
+  ]);
+
+  ctx.imageSmoothingEnabled = false;
+
+  const keys = new Set();
+  const pressed = new Set();
+  const particles = [];
+  let players = [];
+  let gameState = "title";
+  let resultText = "";
+  let timeLeft = ROUND_TIME;
+  let worldTime = 0;
+  let shake = 0;
+  let lastTime = performance.now();
+  let accumulator = 0;
+
+  const stars = Array.from({ length: 42 }, (_, i) => ({
+    x: (i * 83 + 17) % WIDTH,
+    y: 12 + ((i * 47) % 118),
+    phase: i % 4
+  }));
+
+  const skyline = Array.from({ length: 25 }, (_, i) => ({
+    x: i * 21 - 5,
+    w: 15 + (i * 7) % 13,
+    h: 23 + (i * 19) % 65,
+    antenna: i % 4 === 0
+  }));
+
+  function createPlayer(id) {
+    const azure = id === 0;
+    return {
+      id,
+      name: azure ? "AZURE" : "EMBER",
+      x: azure ? 100 : 360,
+      y: GROUND - 36,
+      w: 20,
+      h: 36,
+      vx: 0,
+      vy: 0,
+      hp: 100,
+      facing: azure ? 1 : -1,
+      color: azure ? "#25b9c2" : "#e76f3c",
+      light: azure ? "#62f5e8" : "#ffc069",
+      dark: azure ? "#176076" : "#8d3840",
+      controls: azure
+        ? { left: ["KeyA"], right: ["KeyD"], jump: ["KeyW"], guard: ["KeyS"], attack: ["KeyF"] }
+        : { left: ["ArrowLeft"], right: ["ArrowRight"], jump: ["ArrowUp"], guard: ["ArrowDown"], attack: ["Enter", "NumpadEnter"] },
+      onGround: true,
+      guarding: false,
+      attackTimer: 0,
+      attackCooldown: 0,
+      attackConnected: false,
+      stunTimer: 0,
+      flashTimer: 0,
+      walkTime: 0
+    };
+  }
+
+  function resetPlayers() {
+    players = [createPlayer(0), createPlayer(1)];
+  }
+
+  function down(codes) {
+    return codes.some((code) => keys.has(code));
+  }
+
+  function justPressed(codes) {
+    return codes.some((code) => pressed.has(code));
+  }
+
+  function setStatus(text) {
+    statusText.textContent = text;
+  }
+
+  function syncButtons() {
+    pauseButton.disabled = gameState === "title" || gameState === "over";
+    pauseButton.innerHTML = gameState === "paused" ? "继续 <kbd>P</kbd>" : "暂停 <kbd>P</kbd>";
+    startButton.innerHTML = gameState === "title"
+      ? "开始战斗 <kbd>Space</kbd>"
+      : "重新开始 <kbd>R</kbd>";
+  }
+
+  function startGame() {
+    resetPlayers();
+    particles.length = 0;
+    timeLeft = ROUND_TIME;
+    resultText = "";
+    shake = 0;
+    gameState = "playing";
+    setStatus("交战中 · 击倒对方，或在倒计时结束时保持血量优势");
+    syncButtons();
+    canvas.focus();
+  }
+
+  function togglePause() {
+    if (gameState === "playing") {
+      gameState = "paused";
+      setStatus("战斗暂停 · 按 P 或点击继续");
+    } else if (gameState === "paused") {
+      gameState = "playing";
+      setStatus("交战中 · 击倒对方，或在倒计时结束时保持血量优势");
+      canvas.focus();
+    }
+    syncButtons();
+  }
+
+  function finishGame(text) {
+    if (gameState === "over") return;
+    gameState = "over";
+    resultText = text;
+    setStatus(`${text} · 按 Space 或 R 再来一局`);
+    syncButtons();
+  }
+
+  function spawnImpact(x, y, color, blocked) {
+    const count = blocked ? 6 : 13;
+    for (let i = 0; i < count; i += 1) {
+      const angle = (Math.PI * 2 * i) / count;
+      const speed = 0.7 + (i % 4) * 0.42;
+      particles.push({
+        x, y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 0.8,
+        life: 15 + (i % 5) * 3,
+        maxLife: 27,
+        size: i % 3 === 0 ? 3 : 2,
+        color: i % 3 === 0 ? "#f5ffff" : color
+      });
+    }
+  }
+
+  function updatePlayer(player, opponent) {
+    player.attackCooldown = Math.max(0, player.attackCooldown - 1);
+    player.flashTimer = Math.max(0, player.flashTimer - 1);
+    player.stunTimer = Math.max(0, player.stunTimer - 1);
+    const c = player.controls;
+
+    player.guarding = down(c.guard) && player.onGround && player.attackTimer <= 0 && player.stunTimer <= 0;
+
+    if (player.stunTimer <= 0) {
+      if (justPressed(c.attack) && player.attackCooldown <= 0 && !player.guarding) {
+        player.attackTimer = 22;
+        player.attackCooldown = 31;
+        player.attackConnected = false;
+        player.vx = player.facing * 0.8;
+      }
+
+      if (player.attackTimer > 0) {
+        player.attackTimer -= 1;
+        player.vx *= 0.88;
+      } else if (player.guarding) {
+        player.vx = 0;
+      } else {
+        const direction = Number(down(c.right)) - Number(down(c.left));
+        player.vx = direction * 1.65;
+        if (direction !== 0) {
+          player.facing = direction;
+          player.walkTime += 1;
+        }
+        if (justPressed(c.jump) && player.onGround) {
+          player.vy = -7.1;
+          player.onGround = false;
+        }
+      }
+    } else {
+      player.guarding = false;
+      player.vx *= 0.91;
+    }
+
+    player.vy += 0.42;
+    player.x += player.vx;
+    player.y += player.vy;
+    player.x = Math.max(9, Math.min(WIDTH - player.w - 9, player.x));
+
+    if (player.y + player.h >= GROUND) {
+      player.y = GROUND - player.h;
+      player.vy = 0;
+      player.onGround = true;
+    } else {
+      player.onGround = false;
+    }
+
+    // 防御时未主动转向，机体会自动面向逼近的对手。
+    if (player.guarding) player.facing = opponent.x > player.x ? 1 : -1;
+  }
+
+  function resolveBodyCollision() {
+    const [a, b] = players;
+    const verticalOverlap = a.y < b.y + b.h && a.y + a.h > b.y;
+    if (!verticalOverlap) return;
+    const overlap = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x);
+    if (overlap <= 0) return;
+    const push = overlap / 2 + 0.1;
+    if (a.x < b.x) {
+      a.x -= push;
+      b.x += push;
+    } else {
+      a.x += push;
+      b.x -= push;
+    }
+    a.x = Math.max(9, Math.min(WIDTH - a.w - 9, a.x));
+    b.x = Math.max(9, Math.min(WIDTH - b.w - 9, b.x));
+  }
+
+  function isFacingTarget(attacker, defender) {
+    const delta = defender.x - attacker.x;
+    return attacker.facing === 1 ? delta >= -4 : delta <= 4;
+  }
+
+  function checkAttack(attacker, defender) {
+    if (attacker.attackTimer > 13 || attacker.attackTimer < 7 || attacker.attackConnected) return;
+    const centerDistance = Math.abs((attacker.x + attacker.w / 2) - (defender.x + defender.w / 2));
+    const verticalDistance = Math.abs((attacker.y + attacker.h / 2) - (defender.y + defender.h / 2));
+    if (centerDistance > 43 || verticalDistance > 29 || !isFacingTarget(attacker, defender)) return;
+
+    attacker.attackConnected = true;
+    const blocked = defender.guarding && isFacingTarget(defender, attacker);
+    const damage = blocked ? 3 : 12;
+    defender.hp = Math.max(0, defender.hp - damage);
+    defender.vx = attacker.facing * (blocked ? 1.25 : 2.8);
+    defender.vy = blocked ? -0.5 : -2.1;
+    defender.stunTimer = blocked ? 5 : 12;
+    defender.flashTimer = blocked ? 4 : 9;
+    shake = blocked ? 2 : 5;
+    spawnImpact(defender.x + defender.w / 2, defender.y + 15, blocked ? "#6dfaff" : "#ffcf70", blocked);
+
+    if (defender.hp <= 0) {
+      defender.guarding = false;
+      finishGame(`${attacker.name} WINS`);
+    }
+  }
+
+  function updateParticles() {
+    for (let i = particles.length - 1; i >= 0; i -= 1) {
+      const p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.vy += 0.12;
+      p.vx *= 0.97;
+      p.life -= 1;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+  }
+
+  function update() {
+    timeLeft = Math.max(0, timeLeft - FIXED_STEP);
+    updatePlayer(players[0], players[1]);
+    updatePlayer(players[1], players[0]);
+    resolveBodyCollision();
+    checkAttack(players[0], players[1]);
+    checkAttack(players[1], players[0]);
+    updateParticles();
+    shake = Math.max(0, shake - 0.5);
+
+    if (timeLeft <= 0 && gameState === "playing") {
+      const [a, b] = players;
+      finishGame(a.hp === b.hp ? "DRAW GAME" : `${a.hp > b.hp ? a.name : b.name} WINS`);
+    }
+    pressed.clear();
+  }
+
+  function rect(x, y, w, h, color) {
+    ctx.fillStyle = color;
+    ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+  }
+
+  function drawBackground() {
+    rect(0, 0, WIDTH, HEIGHT, "#080d20");
+    rect(0, 86, WIDTH, 136, "#0c1429");
+    rect(0, 142, WIDTH, 80, "#111b30");
+
+    // 像素月亮与星空。
+    rect(374, 43, 30, 30, "#cad8cf");
+    rect(370, 47, 38, 22, "#cad8cf");
+    rect(378, 39, 22, 38, "#cad8cf");
+    rect(382, 47, 7, 6, "#9caeae");
+    rect(396, 59, 5, 5, "#9caeae");
+    for (const star of stars) {
+      const bright = (Math.floor(worldTime * 2) + star.phase) % 4 !== 0;
+      rect(star.x, star.y, star.phase === 0 ? 2 : 1, 1, bright ? "#7d9cae" : "#3a536b");
+    }
+
+    // 远景工业城市。
+    for (let i = 0; i < skyline.length; i += 1) {
+      const b = skyline[i];
+      const y = 193 - b.h;
+      rect(b.x, y, b.w, b.h, i % 2 ? "#14243a" : "#101e33");
+      if (b.antenna) rect(b.x + b.w / 2, y - 9, 1, 9, "#263a50");
+      for (let wy = y + 7; wy < 188; wy += 10) {
+        for (let wx = b.x + 4; wx < b.x + b.w - 2; wx += 7) {
+          if ((wx + wy + i) % 3 !== 0) rect(wx, wy, 2, 2, (i + wy) % 4 ? "#2b4855" : "#a07148");
+        }
+      }
+    }
+
+    rect(0, 192, WIDTH, 3, "#253b4a");
+    for (let x = 0; x < WIDTH; x += 32) {
+      rect(x, 184, 3, 38, "#1a2a3a");
+      rect(x + 3, 188, 24, 2, "#1a2a3a");
+    }
+
+    // 对战平台。
+    rect(0, GROUND, WIDTH, HEIGHT - GROUND, "#121a29");
+    rect(0, GROUND, WIDTH, 3, "#405366");
+    rect(0, GROUND + 3, WIDTH, 2, "#1d2b3b");
+    for (let x = 0; x < WIDTH; x += 40) {
+      rect(x + 2, GROUND + 10, 35, 2, "#263346");
+      rect(x + 5, GROUND + 25, 2, 2, "#344257");
+      rect(x + 31, GROUND + 25, 2, 2, "#344257");
+    }
+    for (let x = 14; x < 64; x += 12) rect(x, GROUND + 5, 7, 3, "#8f7539");
+    for (let x = WIDTH - 62; x < WIDTH - 12; x += 12) rect(x, GROUND + 5, 7, 3, "#8f7539");
+    rect(WIDTH / 2 - 1, GROUND + 12, 2, 14, "#27364a");
+  }
+
+  function drawMech(p) {
+    const cx = Math.round(p.x + p.w / 2);
+    const feet = Math.round(p.y + p.h);
+    const moving = Math.abs(p.vx) > 0.4 && p.onGround && p.stunTimer <= 0;
+    const bob = !moving && p.onGround ? Math.floor((Math.sin(worldTime * 5 + p.id) + 1) * 0.5) : 0;
+    const stride = moving ? (Math.floor(p.walkTime / 6) % 2 === 0 ? 2 : -2) : 0;
+    const flash = p.flashTimer > 0 && Math.floor(p.flashTimer / 2) % 2 === 0;
+    const body = flash ? "#f5ffff" : p.color;
+    const light = flash ? "#ffffff" : p.light;
+
+    rect(cx - 13, GROUND + 1, 26, 3, "#05091499");
+    rect(cx - 8, GROUND + 4, 16, 1, "#05091488");
+
+    ctx.save();
+    ctx.translate(cx, feet - bob);
+    ctx.scale(p.facing, 1);
+
+    if (p.hp <= 0) {
+      rect(-15, -9, 26, 7, "#050914");
+      rect(-12, -8, 20, 5, p.dark);
+      rect(7, -7, 10, 4, body);
+      rect(-7, -13, 10, 5, "#050914");
+      rect(-5, -12, 7, 3, body);
+      rect(13, -4, 3, 2, "#ffb45e");
+      ctx.restore();
+      return;
+    }
+
+    // 腿部：行走交替、跳跃收腿。
+    const legLift = p.onGround ? 0 : 3;
+    rect(-8 + stride, -12, 6, 10 - legLift, "#050914");
+    rect(-6 + stride, -11, 3, 7 - legLift, p.dark);
+    rect(-9 + stride, -3 - legLift, 8, 3, "#050914");
+    rect(-8 + stride, -3 - legLift, 6, 2, p.color);
+    rect(2 - stride, -12, 6, 10 - legLift, "#050914");
+    rect(3 - stride, -11, 3, 7 - legLift, body);
+    rect(1 - stride, -3 - legLift, 9, 3, "#050914");
+    rect(2 - stride, -3 - legLift, 7, 2, light);
+
+    // 背包、躯干和胸部能量核心。
+    rect(-12, -27, 5, 12, "#050914");
+    rect(-11, -25, 3, 8, p.dark);
+    rect(-9, -29, 18, 16, "#050914");
+    rect(-7, -27, 14, 12, body);
+    rect(-5, -25, 10, 5, p.dark);
+    rect(-3, -24, 6, 4, light);
+    rect(-1, -23, 2, 2, "#f4ffff");
+    rect(-7, -16, 14, 3, p.dark);
+
+    // 头部与单色目镜。
+    rect(-6, -37, 13, 9, "#050914");
+    rect(-4, -35, 10, 6, body);
+    rect(0, -34, 6, 3, "#07151f");
+    rect(2, -34, 4, 2, light);
+    rect(-3, -40, 2, 3, "#050914");
+    rect(-3, -40, 2, 1, light);
+
+    // 后臂。
+    rect(-13, -27, 5, 12, "#050914");
+    rect(-12, -25, 3, 7, p.dark);
+    rect(-12, -18, 4, 4, "#050914");
+
+    if (p.guarding) {
+      // 像素护盾：格挡判定与视觉状态保持一致。
+      rect(7, -28, 6, 12, "#050914");
+      rect(8, -26, 4, 8, light);
+      ctx.globalAlpha = 0.28;
+      rect(13, -36, 5, 31, light);
+      rect(18, -31, 4, 22, light);
+      rect(22, -26, 2, 12, light);
+      ctx.globalAlpha = 1;
+      rect(13, -36, 5, 2, light);
+      rect(13, -7, 5, 2, light);
+      rect(18, -31, 2, 22, light);
+    } else if (p.attackTimer > 0) {
+      const extension = p.attackTimer <= 16 && p.attackTimer >= 7 ? 10 : 4;
+      rect(7, -27, 8 + extension, 7, "#050914");
+      rect(8, -26, 6 + extension, 4, body);
+      rect(14 + extension, -28, 7, 8, "#050914");
+      rect(15 + extension, -26, 5, 4, light);
+      if (extension === 10) {
+        rect(22 + extension, -27, 8, 2, "#fff4c4");
+        rect(29 + extension, -29, 3, 6, p.light);
+        rect(24, -36, 3, 3, p.light);
+        rect(29, -19, 2, 2, "#fff4c4");
+      }
+    } else {
+      rect(7, -27, 6, 12, "#050914");
+      rect(8, -25, 4, 8, body);
+      rect(8, -18, 5, 4, "#050914");
+      rect(9, -17, 3, 2, light);
+    }
+
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      rect(p.x, p.y, p.size, p.size, p.color);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawHealthBar(player, x, alignRight) {
+    const width = 166;
+    const hpWidth = Math.round((width - 4) * player.hp / 100);
+    rect(x, 17, width, 13, "#050914");
+    rect(x + 2, 19, width - 4, 9, "#273044");
+    if (alignRight) {
+      rect(x + width - 2 - hpWidth, 19, hpWidth, 9, player.color);
+      rect(x + width - 2 - hpWidth, 19, hpWidth, 2, player.light);
+    } else {
+      rect(x + 2, 19, hpWidth, 9, player.color);
+      rect(x + 2, 19, hpWidth, 2, player.light);
+    }
+    for (let tick = 1; tick < 10; tick += 1) rect(x + tick * 16, 19, 1, 9, "#08101a55");
+    ctx.fillStyle = player.light;
+    ctx.font = "bold 8px monospace";
+    ctx.textAlign = alignRight ? "right" : "left";
+    ctx.fillText(`0${player.id + 1} / ${player.name}`, alignRight ? x + width : x, 8);
+    ctx.fillStyle = "#dce9ed";
+    ctx.textAlign = alignRight ? "left" : "right";
+    ctx.fillText(String(player.hp).padStart(3, "0"), alignRight ? x : x + width, 39);
+  }
+
+  function drawHUD() {
+    drawHealthBar(players[0], 14, false);
+    drawHealthBar(players[1], WIDTH - 180, true);
+    rect(218, 5, 44, 29, "#050914");
+    rect(220, 7, 40, 25, "#18253a");
+    ctx.textAlign = "center";
+    ctx.fillStyle = timeLeft <= 10 && Math.floor(worldTime * 4) % 2 ? "#ff765f" : "#eff7ec";
+    ctx.font = "bold 16px monospace";
+    ctx.fillText(String(Math.ceil(timeLeft)).padStart(2, "0"), WIDTH / 2, 25);
+    ctx.font = "6px monospace";
+    ctx.fillStyle = "#6d8296";
+    ctx.fillText("SECONDS", WIDTH / 2, 43);
+  }
+
+  function drawOverlay(title, subtitle, prompt, accent) {
+    ctx.globalAlpha = 0.76;
+    rect(0, 0, WIDTH, HEIGHT, "#050914");
+    ctx.globalAlpha = 1;
+    rect(75, 65, 330, 128, "#050914");
+    rect(77, 67, 326, 124, "#111c30");
+    rect(77, 67, 326, 2, accent);
+    rect(77, 189, 326, 2, "#263a50");
+    ctx.textAlign = "center";
+    ctx.fillStyle = accent;
+    ctx.font = "bold 24px monospace";
+    ctx.fillText(title, WIDTH / 2, 106);
+    ctx.fillStyle = "#b7c5d4";
+    ctx.font = "bold 10px monospace";
+    ctx.fillText(subtitle, WIDTH / 2, 130);
+    ctx.fillStyle = "#72869b";
+    ctx.font = "8px monospace";
+    ctx.fillText(prompt, WIDTH / 2, 153);
+    if (Math.floor(worldTime * 2) % 2 === 0) {
+      ctx.fillStyle = "#efffe9";
+      ctx.font = "bold 9px monospace";
+      ctx.fillText(gameState === "paused" ? "PRESS P / CLICK RESUME" : "PRESS SPACE / CLICK START", WIDTH / 2, 175);
+    }
+  }
+
+  function render() {
+    ctx.save();
+    if (shake > 0 && gameState === "playing") {
+      ctx.translate(Math.round((Math.random() - 0.5) * shake), Math.round((Math.random() - 0.5) * shake));
+    }
+    drawBackground();
+    drawMech(players[0]);
+    drawMech(players[1]);
+    drawParticles();
+    ctx.restore();
+    drawHUD();
+
+    if (gameState === "title") {
+      drawOverlay("PIXEL MECH", "DUEL PROTOCOL // LOCAL TWO PLAYERS", "MOVE  /  JUMP  /  STRIKE  /  GUARD", "#62f5e8");
+    } else if (gameState === "paused") {
+      drawOverlay("PAUSED", "COMBAT LINK SUSPENDED", "PRESS P TO RESUME", "#ffcf70");
+    } else if (gameState === "over") {
+      const accent = resultText.startsWith("EMBER") ? "#ffc069" : resultText.startsWith("AZURE") ? "#62f5e8" : "#dce9ed";
+      drawOverlay(resultText, "BATTLE COMPLETE", `AZURE ${players[0].hp} HP  //  EMBER ${players[1].hp} HP`, accent);
+    }
+  }
+
+  function frame(now) {
+    const delta = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    worldTime += delta;
+
+    if (gameState === "playing") {
+      accumulator += delta;
+      while (accumulator >= FIXED_STEP) {
+        update();
+        accumulator -= FIXED_STEP;
+        if (gameState !== "playing") {
+          accumulator = 0;
+          break;
+        }
+      }
+    } else {
+      accumulator = 0;
+      pressed.clear();
+    }
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  window.addEventListener("keydown", (event) => {
+    if (CONTROL_KEYS.has(event.code)) event.preventDefault();
+    if (!keys.has(event.code)) pressed.add(event.code);
+    keys.add(event.code);
+
+    if (!event.repeat && event.code === "Space" && (gameState === "title" || gameState === "over")) startGame();
+    if (!event.repeat && event.code === "KeyR") startGame();
+    if (!event.repeat && event.code === "KeyP") togglePause();
+  });
+
+  window.addEventListener("keyup", (event) => keys.delete(event.code));
+  window.addEventListener("blur", () => {
+    keys.clear();
+    pressed.clear();
+    if (gameState === "playing") togglePause();
+  });
+
+  startButton.addEventListener("click", startGame);
+  pauseButton.addEventListener("click", togglePause);
+
+  resetPlayers();
+  syncButtons();
+  requestAnimationFrame(frame);
+})();

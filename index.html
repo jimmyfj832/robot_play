@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="钢铁像素：支持移动、跳跃、攻击与防御的本地双人机甲对战 Demo。">
+  <title>钢铁像素 · 机甲决斗</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="game.js" defer></script>
+</head>
+<body>
+  <main class="arcade">
+    <header class="masthead">
+      <div>
+        <p class="eyebrow">IRON PIXELS / COMBAT SYSTEM 01</p>
+        <h1>钢铁像素<span>机甲决斗</span></h1>
+      </div>
+      <div class="local-badge"><i></i> LOCAL 2P</div>
+    </header>
+
+    <section class="console" aria-label="游戏机">
+      <div class="screen-bezel">
+        <div class="screen">
+          <canvas id="game" width="480" height="270" tabindex="0" aria-label="像素机甲对战画面"></canvas>
+          <div class="scanlines" aria-hidden="true"></div>
+        </div>
+      </div>
+
+      <div class="command-bar">
+        <p id="statusText" class="status" role="status">系统就绪 · 等待驾驶员</p>
+        <div class="command-buttons">
+          <button id="pauseButton" type="button" disabled>暂停 <kbd>P</kbd></button>
+          <button id="startButton" class="primary" type="button">开始战斗 <kbd>Space</kbd></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="pilots" aria-label="操作说明">
+      <article class="pilot pilot-one">
+        <div class="pilot-title"><span>01</span><h2>苍蓝 / AZURE</h2></div>
+        <div class="key-grid">
+          <span><kbd>A</kbd><kbd>D</kbd> 移动</span>
+          <span><kbd>W</kbd> 跳跃</span>
+          <span><kbd>S</kbd> 防御</span>
+          <span><kbd>F</kbd> 攻击</span>
+        </div>
+      </article>
+      <article class="pilot pilot-two">
+        <div class="pilot-title"><span>02</span><h2>熔岩 / EMBER</h2></div>
+        <div class="key-grid">
+          <span><kbd>←</kbd><kbd>→</kbd> 移动</span>
+          <span><kbd>↑</kbd> 跳跃</span>
+          <span><kbd>↓</kbd> 防御</span>
+          <span><kbd>Enter</kbd> 攻击</span>
+        </div>
+      </article>
+    </section>
+
+    <footer>
+      <span>100 HP · 60 秒 · 一击 12 伤害 · 格挡仅受 3 伤害</span>
+      <span>CANVAS 2D / NO DEPENDENCIES</span>
+    </footer>
+  </main>
+</body>
+</html>
