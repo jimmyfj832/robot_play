@@ -10,7 +10,7 @@
   const WIDTH = canvas.width;
   const HEIGHT = canvas.height;
   const GROUND = 222;
-  const ROUND_TIME = 60;
+  const ROUND_TIME = 120;
   const FIXED_STEP = 1 / 60;
   const CONTROL_KEYS = new Set([
     "KeyA", "KeyD", "KeyW", "KeyS", "KeyF",
