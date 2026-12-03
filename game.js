@@ -5,6 +5,7 @@
   const ctx = canvas.getContext("2d");
   const startButton = document.querySelector("#startButton");
   const pauseButton = document.querySelector("#pauseButton");
+  const muteButton = document.querySelector("#muteButton");
   const statusText = document.querySelector("#statusText");
 
   const WIDTH = canvas.width;
@@ -19,8 +20,111 @@
   const CONTROL_KEYS = new Set([
     "KeyA", "KeyD", "KeyW", "KeyS", "KeyF", "KeyG",
     "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", "NumpadEnter", "ShiftRight",
-    "Space", "KeyP", "KeyR"
+    "Space", "KeyP", "KeyR", "KeyM"
   ]);
+
+  // ---- 音效引擎：WebAudio 实时合成，无外部素材 ----
+  const AudioFX = (() => {
+    let ac = null;
+    let master = null;
+    let noiseBuf = null;
+    let muted = false;
+
+    function ensure() {
+      if (!ac) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return null;
+        ac = new AC();
+        master = ac.createGain();
+        master.gain.value = muted ? 0 : 0.3;
+        master.connect(ac.destination);
+        const len = Math.floor(ac.sampleRate * 0.6);
+        noiseBuf = ac.createBuffer(1, len, ac.sampleRate);
+        const data = noiseBuf.getChannelData(0);
+        for (let i = 0; i < len; i += 1) data[i] = Math.random() * 2 - 1;
+      }
+      if (ac.state === "suspended") ac.resume();
+      return ac;
+    }
+
+    function tone(opts) {
+      if (!ensure()) return;
+      const t0 = ac.currentTime + (opts.delay || 0);
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = opts.type || "square";
+      osc.frequency.setValueAtTime(opts.freq, t0);
+      if (opts.endFreq) osc.frequency.exponentialRampToValueAtTime(Math.max(1, opts.endFreq), t0 + opts.dur);
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.exponentialRampToValueAtTime(opts.vol || 0.25, t0 + (opts.attack || 0.005));
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + opts.dur);
+      osc.connect(gain).connect(master);
+      osc.start(t0);
+      osc.stop(t0 + opts.dur + 0.02);
+    }
+
+    function noise(opts) {
+      if (!ensure()) return;
+      const t0 = ac.currentTime + (opts.delay || 0);
+      const src = ac.createBufferSource();
+      src.buffer = noiseBuf;
+      const filter = ac.createBiquadFilter();
+      filter.type = opts.filterType || "lowpass";
+      filter.frequency.setValueAtTime(opts.filter || 1200, t0);
+      if (opts.endFilter) filter.frequency.exponentialRampToValueAtTime(Math.max(60, opts.endFilter), t0 + opts.dur);
+      filter.Q.value = opts.q || 1;
+      const gain = ac.createGain();
+      gain.gain.setValueAtTime(opts.vol || 0.3, t0);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + opts.dur);
+      src.connect(filter).connect(gain).connect(master);
+      src.start(t0);
+      src.stop(t0 + opts.dur + 0.02);
+    }
+
+    return {
+      unlock() { ensure(); },
+      isMuted() { return muted; },
+      toggle() {
+        muted = !muted;
+        if (master) master.gain.value = muted ? 0 : 0.3;
+        return muted;
+      },
+      swing() {
+        noise({ dur: 0.1, vol: 0.22, filterType: "bandpass", filter: 1800, endFilter: 600, q: 1.4 });
+      },
+      hit() {
+        noise({ dur: 0.16, vol: 0.5, filter: 2200, endFilter: 300 });
+        tone({ freq: 170, endFreq: 55, type: "square", dur: 0.16, vol: 0.4 });
+      },
+      block() {
+        tone({ freq: 900, endFreq: 1500, type: "triangle", dur: 0.09, vol: 0.22 });
+        noise({ dur: 0.08, vol: 0.2, filterType: "highpass", filter: 2600, q: 2 });
+      },
+      guardOn() {
+        tone({ freq: 620, endFreq: 880, type: "sine", dur: 0.08, vol: 0.12 });
+      },
+      jump() {
+        tone({ freq: 300, endFreq: 620, type: "square", dur: 0.11, vol: 0.14 });
+      },
+      charge() {
+        tone({ freq: 160, endFreq: 760, type: "sawtooth", dur: 0.24, vol: 0.16, attack: 0.04 });
+      },
+      shoot() {
+        tone({ freq: 760, endFreq: 180, type: "sawtooth", dur: 0.18, vol: 0.24 });
+        noise({ dur: 0.18, vol: 0.25, filterType: "bandpass", filter: 1400, endFilter: 400, q: 1.2 });
+      },
+      explode() {
+        noise({ dur: 0.42, vol: 0.5, filter: 1600, endFilter: 90 });
+        tone({ freq: 110, endFreq: 38, type: "sine", dur: 0.34, vol: 0.5 });
+      },
+      tick(urgent) {
+        tone({ freq: urgent ? 1200 : 880, type: "square", dur: 0.06, vol: urgent ? 0.16 : 0.1 });
+      },
+      win() {
+        [523, 659, 784, 1047].forEach((f, i) => tone({ freq: f, type: "square", dur: 0.16, vol: 0.2, delay: i * 0.12 }));
+      }
+    };
+  })();
 
   ctx.imageSmoothingEnabled = false;
 
@@ -36,6 +140,7 @@
   let shake = 0;
   let lastTime = performance.now();
   let accumulator = 0;
+  let lastCountdown = null;
 
   const stars = Array.from({ length: 42 }, (_, i) => ({
     x: (i * 83 + 17) % WIDTH,
@@ -107,6 +212,18 @@
       : "重新开始 <kbd>R</kbd>";
   }
 
+  function syncMuteButton() {
+    const muted = AudioFX.isMuted();
+    muteButton.innerHTML = muted ? "静音 <kbd>M</kbd>" : "音效 <kbd>M</kbd>";
+    muteButton.setAttribute("aria-pressed", String(muted));
+  }
+
+  function toggleMute() {
+    const muted = AudioFX.toggle();
+    syncMuteButton();
+    if (!muted) AudioFX.tick(false);
+  }
+
   function startGame() {
     resetPlayers();
     particles.length = 0;
@@ -115,6 +232,7 @@
     resultText = "";
     shake = 0;
     gameState = "playing";
+    AudioFX.unlock();
     setStatus("交战中 · 击倒对方，或在倒计时结束时保持血量优势");
     syncButtons();
     canvas.focus();
@@ -136,6 +254,7 @@
     if (gameState === "over") return;
     gameState = "over";
     resultText = text;
+    AudioFX.win();
     setStatus(`${text} · 按 Space 或 R 再来一局`);
     syncButtons();
   }
@@ -164,7 +283,9 @@
     player.shockCooldown = Math.max(0, player.shockCooldown - 1);
     const c = player.controls;
 
+    const wasGuarding = player.guarding;
     player.guarding = down(c.guard) && player.onGround && player.attackTimer <= 0 && player.stunTimer <= 0;
+    if (!wasGuarding && player.guarding) AudioFX.guardOn();
 
     if (player.stunTimer <= 0) {
       if (justPressed(c.attack) && player.attackCooldown <= 0 && !player.guarding && player.shockTimer <= 0) {
@@ -172,12 +293,14 @@
         player.attackCooldown = 31;
         player.attackConnected = false;
         player.vx = player.facing * 0.8;
+        AudioFX.swing();
       }
       if (justPressed(c.special) && player.shockCooldown <= 0 && player.attackTimer <= 0 && !player.guarding && player.shockTimer <= 0) {
         player.shockTimer = SHOCK_WINDUP;
         player.shockFired = false;
         player.shockCooldown = SHOCK_COOLDOWN;
         player.vx = player.facing * 0.4;
+        AudioFX.charge();
       }
 
       if (player.shockTimer > 0) {
@@ -202,6 +325,7 @@
         if (justPressed(c.jump) && player.onGround) {
           player.vy = -7.1;
           player.onGround = false;
+          AudioFX.jump();
         }
       }
     } else {
@@ -257,6 +381,7 @@
 
     attacker.attackConnected = true;
     const blocked = defender.guarding && isFacingTarget(defender, attacker);
+    if (blocked) AudioFX.block(); else AudioFX.hit();
     const damage = blocked ? 3 : 12;
     defender.hp = Math.max(0, defender.hp - damage);
     defender.vx = attacker.facing * (blocked ? 1.25 : 2.8);
@@ -301,6 +426,7 @@
       });
     }
     shake = Math.max(shake, 3);
+    AudioFX.shoot();
   }
 
   function spawnShockExplosion(x, y, color) {
@@ -318,6 +444,7 @@
       });
     }
     shake = Math.max(shake, 4);
+    AudioFX.explode();
   }
 
   function updateProjectiles() {
@@ -345,6 +472,7 @@
       if (hitX && hitY && !pr.hit && target.hp > 0) {
         pr.hit = true;
         const blocked = target.guarding && isFacingTarget(target, players[pr.owner]);
+        if (blocked) AudioFX.block();
         const damage = blocked ? 5 : SHOCK_DAMAGE;
         target.hp = Math.max(0, target.hp - damage);
         target.vx = pr.facing * (blocked ? 1.5 : 3.6);
@@ -383,6 +511,9 @@
 
   function update() {
     timeLeft = Math.max(0, timeLeft - FIXED_STEP);
+    const countdown = Math.ceil(timeLeft);
+    if (countdown !== lastCountdown && countdown > 0 && countdown <= 10) AudioFX.tick(countdown <= 3);
+    lastCountdown = countdown;
     updatePlayer(players[0], players[1]);
     updatePlayer(players[1], players[0]);
     resolveBodyCollision();
@@ -724,6 +855,7 @@
     if (!event.repeat && event.code === "Space" && (gameState === "title" || gameState === "over")) startGame();
     if (!event.repeat && event.code === "KeyR") startGame();
     if (!event.repeat && event.code === "KeyP") togglePause();
+    if (!event.repeat && event.code === "KeyM") toggleMute();
   });
 
   window.addEventListener("keyup", (event) => keys.delete(event.code));
@@ -735,8 +867,10 @@
 
   startButton.addEventListener("click", startGame);
   pauseButton.addEventListener("click", togglePause);
+  muteButton.addEventListener("click", toggleMute);
 
   resetPlayers();
   syncButtons();
+  syncMuteButton();
   requestAnimationFrame(frame);
 })();
