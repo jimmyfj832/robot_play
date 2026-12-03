@@ -20,7 +20,7 @@
   const SHOCK_DAMAGE = 18;
   const SHOCK_SPEED = 3.4;
   const CONTROL_KEYS = new Set([
-    "KeyA", "KeyD", "KeyW", "KeyS", "KeyF", "KeyG",
+    "KeyA", "KeyD", "KeyW", "KeyS", "KeyJ", "KeyK",
     "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", "NumpadEnter", "ShiftRight",
     "Space", "KeyP", "KeyR", "KeyM", "KeyT"
   ]);
@@ -210,7 +210,7 @@
       light: azure ? "#62f5e8" : "#ffc069",
       dark: azure ? "#176076" : "#8d3840",
       controls: azure
-        ? { left: ["KeyA"], right: ["KeyD"], jump: ["KeyW"], guard: ["KeyS"], attack: ["KeyF"], special: ["KeyG"] }
+        ? { left: ["KeyA"], right: ["KeyD"], jump: ["KeyW"], guard: ["KeyS"], attack: ["KeyJ"], special: ["KeyK"] }
         : { left: ["ArrowLeft"], right: ["ArrowRight"], jump: ["ArrowUp"], guard: ["ArrowDown"], attack: ["Enter", "NumpadEnter"], special: ["ShiftRight"] },
       onGround: true,
       guarding: false,
