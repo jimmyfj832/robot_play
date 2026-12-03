@@ -15,7 +15,7 @@
         <p class="eyebrow">IRON PIXELS / COMBAT SYSTEM 01</p>
         <h1>钢铁像素<span>机甲决斗</span></h1>
       </div>
-      <div class="local-badge"><i></i> LOCAL 2P</div>
+      <div class="local-badge"><i></i><span id="modeBadge">VS CPU</span></div>
     </header>
 
     <section class="console" aria-label="游戏机">
@@ -29,6 +29,7 @@
       <div class="command-bar">
         <p id="statusText" class="status" role="status">系统就绪 · 等待驾驶员</p>
         <div class="command-buttons">
+          <button id="modeButton" type="button" aria-pressed="true">模式：单人 AI <kbd>T</kbd></button>
           <button id="muteButton" type="button" aria-pressed="false">音效 <kbd>M</kbd></button>
           <button id="pauseButton" type="button" disabled>暂停 <kbd>P</kbd></button>
           <button id="startButton" class="primary" type="button">开始战斗 <kbd>Space</kbd></button>

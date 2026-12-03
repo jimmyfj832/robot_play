@@ -6,6 +6,8 @@
   const startButton = document.querySelector("#startButton");
   const pauseButton = document.querySelector("#pauseButton");
   const muteButton = document.querySelector("#muteButton");
+  const modeButton = document.querySelector("#modeButton");
+  const modeBadge = document.querySelector("#modeBadge");
   const statusText = document.querySelector("#statusText");
 
   const WIDTH = canvas.width;
@@ -20,8 +22,10 @@
   const CONTROL_KEYS = new Set([
     "KeyA", "KeyD", "KeyW", "KeyS", "KeyF", "KeyG",
     "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Enter", "NumpadEnter", "ShiftRight",
-    "Space", "KeyP", "KeyR", "KeyM"
+    "Space", "KeyP", "KeyR", "KeyM", "KeyT"
   ]);
+
+  const panFor = (x) => (x / WIDTH) * 2 - 1;
 
   // ---- 音效引擎：WebAudio 实时合成，无外部素材 ----
   const AudioFX = (() => {
@@ -37,7 +41,14 @@
         ac = new AC();
         master = ac.createGain();
         master.gain.value = muted ? 0 : 0.3;
-        master.connect(ac.destination);
+        // 限幅器：多音效叠加时不爆音。
+        const comp = ac.createDynamicsCompressor();
+        comp.threshold.value = -14;
+        comp.knee.value = 20;
+        comp.ratio.value = 5;
+        comp.attack.value = 0.003;
+        comp.release.value = 0.25;
+        master.connect(comp).connect(ac.destination);
         const len = Math.floor(ac.sampleRate * 0.6);
         noiseBuf = ac.createBuffer(1, len, ac.sampleRate);
         const data = noiseBuf.getChannelData(0);
@@ -45,6 +56,15 @@
       }
       if (ac.state === "suspended") ac.resume();
       return ac;
+    }
+
+    // 按声源横向位置做立体声定位，输出节点按需分叉。
+    function outNode(pan) {
+      if (typeof pan !== "number" || !ac.createStereoPanner) return master;
+      const panner = ac.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, pan));
+      panner.connect(master);
+      return panner;
     }
 
     function tone(opts) {
@@ -58,7 +78,7 @@
       gain.gain.setValueAtTime(0.0001, t0);
       gain.gain.exponentialRampToValueAtTime(opts.vol || 0.25, t0 + (opts.attack || 0.005));
       gain.gain.exponentialRampToValueAtTime(0.0001, t0 + opts.dur);
-      osc.connect(gain).connect(master);
+      osc.connect(gain).connect(outNode(opts.pan));
       osc.start(t0);
       osc.stop(t0 + opts.dur + 0.02);
     }
@@ -76,7 +96,7 @@
       const gain = ac.createGain();
       gain.gain.setValueAtTime(opts.vol || 0.3, t0);
       gain.gain.exponentialRampToValueAtTime(0.0001, t0 + opts.dur);
-      src.connect(filter).connect(gain).connect(master);
+      src.connect(filter).connect(gain).connect(outNode(opts.pan));
       src.start(t0);
       src.stop(t0 + opts.dur + 0.02);
     }
@@ -89,39 +109,52 @@
         if (master) master.gain.value = muted ? 0 : 0.3;
         return muted;
       },
-      swing() {
-        noise({ dur: 0.1, vol: 0.22, filterType: "bandpass", filter: 1800, endFilter: 600, q: 1.4 });
+      swing(pan) {
+        noise({ dur: 0.1, vol: 0.22, filterType: "bandpass", filter: 1800, endFilter: 600, q: 1.4, pan });
       },
-      hit() {
-        noise({ dur: 0.16, vol: 0.5, filter: 2200, endFilter: 300 });
-        tone({ freq: 170, endFreq: 55, type: "square", dur: 0.16, vol: 0.4 });
+      hit(pan) {
+        noise({ dur: 0.16, vol: 0.5, filter: 2200, endFilter: 300, pan });
+        tone({ freq: 170, endFreq: 55, type: "square", dur: 0.16, vol: 0.4, pan });
       },
-      block() {
-        tone({ freq: 900, endFreq: 1500, type: "triangle", dur: 0.09, vol: 0.22 });
-        noise({ dur: 0.08, vol: 0.2, filterType: "highpass", filter: 2600, q: 2 });
+      block(pan) {
+        tone({ freq: 900, endFreq: 1500, type: "triangle", dur: 0.09, vol: 0.22, pan });
+        noise({ dur: 0.08, vol: 0.2, filterType: "highpass", filter: 2600, q: 2, pan });
       },
-      guardOn() {
-        tone({ freq: 620, endFreq: 880, type: "sine", dur: 0.08, vol: 0.12 });
+      guardOn(pan) {
+        tone({ freq: 620, endFreq: 880, type: "sine", dur: 0.08, vol: 0.12, pan });
       },
-      jump() {
-        tone({ freq: 300, endFreq: 620, type: "square", dur: 0.11, vol: 0.14 });
+      jump(pan) {
+        tone({ freq: 300, endFreq: 620, type: "square", dur: 0.11, vol: 0.14, pan });
       },
-      charge() {
-        tone({ freq: 160, endFreq: 760, type: "sawtooth", dur: 0.24, vol: 0.16, attack: 0.04 });
+      land(pan) {
+        noise({ dur: 0.09, vol: 0.16, filter: 520, endFilter: 160, pan });
       },
-      shoot() {
-        tone({ freq: 760, endFreq: 180, type: "sawtooth", dur: 0.18, vol: 0.24 });
-        noise({ dur: 0.18, vol: 0.25, filterType: "bandpass", filter: 1400, endFilter: 400, q: 1.2 });
+      charge(pan) {
+        tone({ freq: 160, endFreq: 760, type: "sawtooth", dur: 0.24, vol: 0.16, attack: 0.04, pan });
       },
-      explode() {
-        noise({ dur: 0.42, vol: 0.5, filter: 1600, endFilter: 90 });
-        tone({ freq: 110, endFreq: 38, type: "sine", dur: 0.34, vol: 0.5 });
+      shoot(pan) {
+        tone({ freq: 760, endFreq: 180, type: "sawtooth", dur: 0.18, vol: 0.24, pan });
+        noise({ dur: 0.18, vol: 0.25, filterType: "bandpass", filter: 1400, endFilter: 400, q: 1.2, pan });
+      },
+      explode(pan) {
+        noise({ dur: 0.42, vol: 0.5, filter: 1600, endFilter: 90, pan });
+        tone({ freq: 110, endFreq: 38, type: "sine", dur: 0.34, vol: 0.5, pan });
+      },
+      fizzle(pan) {
+        noise({ dur: 0.22, vol: 0.22, filterType: "bandpass", filter: 1100, endFilter: 220, q: 1.5, pan });
       },
       tick(urgent) {
         tone({ freq: urgent ? 1200 : 880, type: "square", dur: 0.06, vol: urgent ? 0.16 : 0.1 });
       },
+      start() {
+        [330, 440, 660].forEach((f, i) => tone({ freq: f, type: "square", dur: 0.12, vol: 0.18, delay: i * 0.1 }));
+      },
+      ko(pan) {
+        noise({ dur: 0.5, vol: 0.55, filter: 900, endFilter: 60, pan });
+        tone({ freq: 130, endFreq: 34, type: "sawtooth", dur: 0.5, vol: 0.5, pan });
+      },
       win() {
-        [523, 659, 784, 1047].forEach((f, i) => tone({ freq: f, type: "square", dur: 0.16, vol: 0.2, delay: i * 0.12 }));
+        [523, 659, 784, 1047].forEach((f, i) => tone({ freq: f, type: "square", dur: 0.16, vol: 0.2, delay: i * 0.12 + 0.15 }));
       }
     };
   })();
@@ -141,6 +174,10 @@
   let lastTime = performance.now();
   let accumulator = 0;
   let lastCountdown = null;
+  let singlePlayer = true;
+  let hitFlash = 0;
+  let hitStop = 0;
+  const ai = { timer: 0, move: 0, attack: false, special: false, jump: false };
 
   const stars = Array.from({ length: 42 }, (_, i) => ({
     x: (i * 83 + 17) % WIDTH,
@@ -167,6 +204,7 @@
       vx: 0,
       vy: 0,
       hp: 100,
+      hpTrail: 100,
       facing: azure ? 1 : -1,
       color: azure ? "#25b9c2" : "#e76f3c",
       light: azure ? "#62f5e8" : "#ffc069",
@@ -224,6 +262,28 @@
     if (!muted) AudioFX.tick(false);
   }
 
+  function clearAIControls() {
+    if (!players[1]) return;
+    const c = players[1].controls;
+    const codes = [...c.left, ...c.right, ...c.jump, ...c.guard, ...c.attack, ...c.special];
+    for (const code of codes) {
+      keys.delete(code);
+      pressed.delete(code);
+    }
+  }
+
+  function syncModeButton() {
+    modeButton.innerHTML = singlePlayer ? "模式：单人 AI <kbd>T</kbd>" : "模式：双人 <kbd>T</kbd>";
+    modeButton.setAttribute("aria-pressed", String(singlePlayer));
+    modeBadge.textContent = singlePlayer ? "VS CPU" : "LOCAL 2P";
+  }
+
+  function toggleMode() {
+    singlePlayer = !singlePlayer;
+    clearAIControls();
+    syncModeButton();
+  }
+
   function startGame() {
     resetPlayers();
     particles.length = 0;
@@ -231,8 +291,16 @@
     timeLeft = ROUND_TIME;
     resultText = "";
     shake = 0;
+    hitFlash = 0;
+    hitStop = 0;
+    ai.timer = 0;
+    ai.move = 0;
+    ai.attack = false;
+    ai.special = false;
+    ai.jump = false;
     gameState = "playing";
     AudioFX.unlock();
+    AudioFX.start();
     setStatus("交战中 · 击倒对方，或在倒计时结束时保持血量优势");
     syncButtons();
     canvas.focus();
@@ -254,6 +322,7 @@
     if (gameState === "over") return;
     gameState = "over";
     resultText = text;
+    AudioFX.ko();
     AudioFX.win();
     setStatus(`${text} · 按 Space 或 R 再来一局`);
     syncButtons();
@@ -281,11 +350,13 @@
     player.flashTimer = Math.max(0, player.flashTimer - 1);
     player.stunTimer = Math.max(0, player.stunTimer - 1);
     player.shockCooldown = Math.max(0, player.shockCooldown - 1);
+    player.hpTrail = Math.max(player.hp, player.hpTrail - 0.6);
     const c = player.controls;
+    const pan = panFor(player.x + player.w / 2);
 
     const wasGuarding = player.guarding;
     player.guarding = down(c.guard) && player.onGround && player.attackTimer <= 0 && player.stunTimer <= 0;
-    if (!wasGuarding && player.guarding) AudioFX.guardOn();
+    if (!wasGuarding && player.guarding) AudioFX.guardOn(pan);
 
     if (player.stunTimer <= 0) {
       if (justPressed(c.attack) && player.attackCooldown <= 0 && !player.guarding && player.shockTimer <= 0) {
@@ -293,14 +364,14 @@
         player.attackCooldown = 31;
         player.attackConnected = false;
         player.vx = player.facing * 0.8;
-        AudioFX.swing();
+        AudioFX.swing(pan);
       }
       if (justPressed(c.special) && player.shockCooldown <= 0 && player.attackTimer <= 0 && !player.guarding && player.shockTimer <= 0) {
         player.shockTimer = SHOCK_WINDUP;
         player.shockFired = false;
         player.shockCooldown = SHOCK_COOLDOWN;
         player.vx = player.facing * 0.4;
-        AudioFX.charge();
+        AudioFX.charge(pan);
       }
 
       if (player.shockTimer > 0) {
@@ -309,6 +380,8 @@
           spawnShockwave(player);
           player.shockFired = true;
         }
+        // 蓄力吸能：粒子向手部收拢。
+        if (player.shockTimer % 2 === 0) spawnChargeSpark(player);
         player.vx *= 0.85;
       } else if (player.attackTimer > 0) {
         player.attackTimer -= 1;
@@ -325,7 +398,7 @@
         if (justPressed(c.jump) && player.onGround) {
           player.vy = -7.1;
           player.onGround = false;
-          AudioFX.jump();
+          AudioFX.jump(pan);
         }
       }
     } else {
@@ -333,6 +406,8 @@
       player.vx *= 0.91;
     }
 
+    const wasOnGround = player.onGround;
+    const fallSpeed = player.vy;
     player.vy += 0.42;
     player.x += player.vx;
     player.y += player.vy;
@@ -342,12 +417,110 @@
       player.y = GROUND - player.h;
       player.vy = 0;
       player.onGround = true;
+      if (!wasOnGround && fallSpeed > 2.4) {
+        spawnLandingDust(player);
+        AudioFX.land(pan);
+      }
     } else {
       player.onGround = false;
     }
 
     // 防御时未主动转向，机体会自动面向逼近的对手。
     if (player.guarding) player.facing = opponent.x > player.x ? 1 : -1;
+  }
+
+  function spawnChargeSpark(player) {
+    const hx = player.x + player.w / 2 + player.facing * 15;
+    const hy = player.y + 10;
+    const angle = Math.random() * Math.PI * 2;
+    const radius = 14 + Math.random() * 8;
+    particles.push({
+      x: hx + Math.cos(angle) * radius,
+      y: hy + Math.sin(angle) * radius,
+      vx: -Math.cos(angle) * 1.5,
+      vy: -Math.sin(angle) * 1.5,
+      life: 10, maxLife: 10, size: 1,
+      color: player.light
+    });
+  }
+
+  function spawnLandingDust(player) {
+    const x = player.x + player.w / 2;
+    for (let i = 0; i < 5; i += 1) {
+      particles.push({
+        x: x + (Math.random() - 0.5) * 14,
+        y: GROUND - 1,
+        vx: (Math.random() - 0.5) * 1.6,
+        vy: -0.3 - Math.random() * 0.7,
+        life: 12 + Math.random() * 6,
+        maxLife: 18, size: 2,
+        color: "#5d7386"
+      });
+    }
+  }
+
+  // AI 通过模拟按键驱动右侧机体，复用同一套输入状态机。
+  function aiControl() {
+    if (!singlePlayer || !players[1]) return;
+    const me = players[1];
+    const c = me.controls;
+    clearAIControls();
+    if (gameState !== "playing" || me.hp <= 0 || me.stunTimer > 0) return;
+
+    const foe = players[0];
+    const myCx = me.x + me.w / 2;
+    const foeCx = foe.x + foe.w / 2;
+    const dx = foeCx - myCx;
+    const adx = Math.abs(dx);
+    const dir = dx >= 0 ? 1 : -1;
+    const verticalGap = Math.abs((me.y + me.h / 2) - (foe.y + foe.h / 2));
+
+    // 预判朝自己飞来的冲击波：跳跃或举盾。
+    const incoming = projectiles.some((pr) => pr.owner !== me.id &&
+      Math.abs(pr.x - myCx) < 150 && Math.sign(pr.vx) === Math.sign(myCx - pr.x));
+    let guardNow = false;
+    if (incoming && Math.random() < 0.16) {
+      if (Math.random() < 0.45) ai.jump = true;
+      else guardNow = true;
+    }
+    if (foe.attackTimer > 0 && adx < 62 && Math.random() < 0.22) guardNow = true;
+
+    // 每 8~16 帧重新决策一次，避免逐帧完美反应。
+    if (ai.timer <= 0) {
+      ai.timer = 8 + Math.floor(Math.random() * 9);
+      ai.move = 0;
+      ai.attack = false;
+      ai.special = false;
+      if (adx > 46) ai.move = dir;
+      else if (adx < 30) ai.move = -dir;
+      if (adx <= 44 && verticalGap < 26 && me.attackCooldown <= 0 && Math.random() < 0.8) {
+        ai.attack = true;
+        ai.move = 0;
+      } else if (adx > 64 && me.shockCooldown <= 0 && Math.random() < 0.35) {
+        ai.special = true;
+        ai.move = 0;
+      }
+    } else {
+      ai.timer -= 1;
+    }
+
+    if (guardNow) keys.add(c.guard[0]);
+    if (ai.move > 0) keys.add(c.right[0]);
+    else if (ai.move < 0) keys.add(c.left[0]);
+    if (ai.attack) {
+      me.facing = dir;
+      pressed.add(c.attack[0]);
+      ai.attack = false;
+    }
+    if (ai.special) {
+      me.facing = dir;
+      pressed.add(c.special[0]);
+      ai.special = false;
+    }
+    if (ai.jump) {
+      pressed.add(c.jump[0]);
+      ai.jump = false;
+    }
   }
 
   function resolveBodyCollision() {
@@ -381,7 +554,8 @@
 
     attacker.attackConnected = true;
     const blocked = defender.guarding && isFacingTarget(defender, attacker);
-    if (blocked) AudioFX.block(); else AudioFX.hit();
+    const pan = panFor(defender.x + defender.w / 2);
+    if (blocked) AudioFX.block(pan); else AudioFX.hit(pan);
     const damage = blocked ? 3 : 12;
     defender.hp = Math.max(0, defender.hp - damage);
     defender.vx = attacker.facing * (blocked ? 1.25 : 2.8);
@@ -389,6 +563,8 @@
     defender.stunTimer = blocked ? 5 : 12;
     defender.flashTimer = blocked ? 4 : 9;
     shake = blocked ? 2 : 5;
+    hitStop = blocked ? 1 : 3;
+    hitFlash = blocked ? 3 : 7;
     spawnImpact(defender.x + defender.w / 2, defender.y + 15, blocked ? "#6dfaff" : "#ffcf70", blocked);
 
     if (defender.hp <= 0) {
@@ -426,10 +602,10 @@
       });
     }
     shake = Math.max(shake, 3);
-    AudioFX.shoot();
+    AudioFX.shoot(panFor(cx));
   }
 
-  function spawnShockExplosion(x, y, color) {
+  function spawnShockExplosion(x, y, color, loud = true) {
     for (let i = 0; i < 20; i += 1) {
       const angle = (Math.PI * 2 * i) / 20;
       const speed = 0.7 + (i % 5) * 0.32;
@@ -443,8 +619,9 @@
         color: i % 3 === 0 ? "#f4ffff" : color
       });
     }
-    shake = Math.max(shake, 4);
-    AudioFX.explode();
+    shake = Math.max(shake, loud ? 4 : 1);
+    if (loud) AudioFX.explode(panFor(x));
+    else AudioFX.fizzle(panFor(x));
   }
 
   function updateProjectiles() {
@@ -472,7 +649,7 @@
       if (hitX && hitY && !pr.hit && target.hp > 0) {
         pr.hit = true;
         const blocked = target.guarding && isFacingTarget(target, players[pr.owner]);
-        if (blocked) AudioFX.block();
+        if (blocked) AudioFX.block(panFor(target.x + target.w / 2));
         const damage = blocked ? 5 : SHOCK_DAMAGE;
         target.hp = Math.max(0, target.hp - damage);
         target.vx = pr.facing * (blocked ? 1.5 : 3.6);
@@ -480,6 +657,8 @@
         target.stunTimer = blocked ? 7 : 16;
         target.flashTimer = blocked ? 5 : 11;
         shake = blocked ? 3 : 7;
+        hitStop = blocked ? 2 : 4;
+        hitFlash = blocked ? 4 : 9;
         spawnImpact(target.x + target.w / 2, target.y + 15, blocked ? "#6dfaff" : pr.light, blocked);
         spawnShockExplosion(pr.x, pr.y, pr.light);
         projectiles.splice(i, 1);
@@ -491,7 +670,7 @@
       }
 
       if (pr.life <= 0 || pr.x < -40 || pr.x > WIDTH + 40) {
-        spawnShockExplosion(pr.x, pr.y, pr.light);
+        spawnShockExplosion(pr.x, pr.y, pr.light, false);
         projectiles.splice(i, 1);
       }
     }
@@ -510,10 +689,17 @@
   }
 
   function update() {
+    // 命中顿帧：短暂冻结更新，强化打击感。
+    if (hitStop > 0) {
+      hitStop -= 1;
+      pressed.clear();
+      return;
+    }
     timeLeft = Math.max(0, timeLeft - FIXED_STEP);
     const countdown = Math.ceil(timeLeft);
     if (countdown !== lastCountdown && countdown > 0 && countdown <= 10) AudioFX.tick(countdown <= 3);
     lastCountdown = countdown;
+    aiControl();
     updatePlayer(players[0], players[1]);
     updatePlayer(players[1], players[0]);
     resolveBodyCollision();
@@ -522,6 +708,7 @@
     updateProjectiles();
     updateParticles();
     shake = Math.max(0, shake - 0.5);
+    hitFlash = Math.max(0, hitFlash - 1);
 
     if (timeLeft <= 0 && gameState === "playing") {
       const [a, b] = players;
@@ -730,9 +917,17 @@
 
   function drawHealthBar(player, x, alignRight) {
     const width = 166;
-    const hpWidth = Math.round((width - 4) * player.hp / 100);
+    const inner = width - 4;
+    const hpWidth = Math.round(inner * player.hp / 100);
+    const trailWidth = Math.round(inner * player.hpTrail / 100);
     rect(x, 17, width, 13, "#050914");
-    rect(x + 2, 19, width - 4, 9, "#273044");
+    rect(x + 2, 19, inner, 9, "#273044");
+    // 受伤残影：掉血后缓慢回落的浅色条。
+    if (trailWidth > hpWidth) {
+      const tw = trailWidth - hpWidth;
+      const tx = alignRight ? x + 2 + inner - trailWidth : x + 2 + hpWidth;
+      rect(tx, 19, tw, 9, "#8c3641");
+    }
     if (alignRight) {
       rect(x + width - 2 - hpWidth, 19, hpWidth, 9, player.color);
       rect(x + width - 2 - hpWidth, 19, hpWidth, 2, player.light);
@@ -812,10 +1007,16 @@
     drawParticles();
     drawProjectiles();
     ctx.restore();
+    // 命中闪白：短暂的屏幕高光。
+    if (hitFlash > 0) {
+      ctx.globalAlpha = Math.min(0.4, hitFlash / 18);
+      rect(0, 0, WIDTH, HEIGHT, "#ffffff");
+      ctx.globalAlpha = 1;
+    }
     drawHUD();
 
     if (gameState === "title") {
-      drawOverlay("PIXEL MECH", "DUEL PROTOCOL // LOCAL TWO PLAYERS", "MOVE  /  JUMP  /  STRIKE  /  GUARD", "#62f5e8");
+      drawOverlay("PIXEL MECH", singlePlayer ? "DUEL PROTOCOL // PLAYER VS CPU" : "DUEL PROTOCOL // LOCAL TWO PLAYERS", "MOVE  /  JUMP  /  STRIKE  /  GUARD", "#62f5e8");
     } else if (gameState === "paused") {
       drawOverlay("PAUSED", "COMBAT LINK SUSPENDED", "PRESS P TO RESUME", "#ffcf70");
     } else if (gameState === "over") {
@@ -856,6 +1057,7 @@
     if (!event.repeat && event.code === "KeyR") startGame();
     if (!event.repeat && event.code === "KeyP") togglePause();
     if (!event.repeat && event.code === "KeyM") toggleMute();
+    if (!event.repeat && event.code === "KeyT") toggleMode();
   });
 
   window.addEventListener("keyup", (event) => keys.delete(event.code));
@@ -868,9 +1070,11 @@
   startButton.addEventListener("click", startGame);
   pauseButton.addEventListener("click", togglePause);
   muteButton.addEventListener("click", toggleMute);
+  modeButton.addEventListener("click", toggleMode);
 
   resetPlayers();
   syncButtons();
   syncMuteButton();
+  syncModeButton();
   requestAnimationFrame(frame);
 })();
